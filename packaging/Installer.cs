@@ -7,16 +7,17 @@ using System.Windows.Forms;
 
 class Installer {
     [STAThread]
-    static void Main() {
+    static void Main(string[] args) {
         try {
             Application.EnableVisualStyles();
             var progress = new Form { Text = "RÌ VIEW", Width = 460, Height = 130, StartPosition = FormStartPosition.CenterScreen, ControlBox = false };
             progress.Controls.Add(new Label { Text = "Đang cài RÌ VIEW và các thành phần đi kèm…", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleCenter });
-            progress.Show();
+            bool verify = args.Length == 2 && args[0] == "--verify";
+            if (!verify) progress.Show();
             Application.DoEvents();
             string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RiView");
             string version = Guid.NewGuid().ToString("N");
-            string stage = Path.Combine(home, "versions", version);
+            string stage = verify ? Path.GetFullPath(args[1]) : Path.Combine(home, "versions", version);
             Directory.CreateDirectory(stage);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
             using (var archive = new ZipArchive(stream)) {
@@ -28,6 +29,7 @@ class Installer {
                     Application.DoEvents();
                 }
             }
+            if (verify) { progress.Dispose(); return; }
             string previousFile = Path.Combine(home, "current.txt");
             if (File.Exists(previousFile)) {
                 string previous = File.ReadAllText(previousFile);
