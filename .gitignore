@@ -58,6 +58,7 @@ app_settings.json
 local_tts/models/
 build/
 dist/
+Installer-check.exe
 local_tts/venv/
 .review_inspect/
 .video_analysis_cache/

@@ -39,6 +39,12 @@ def main():
                     with source.open(entry) as reader, target.open('wb') as writer:
                         shutil.copyfileobj(reader, writer)
     python = runtime / 'python.exe'
+    # App-local MSVC runtimes let native wheels load on fresh Windows machines.
+    system = Path(os.environ['WINDIR']) / 'System32'
+    for name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'):
+        source = system / name
+        if source.exists():
+            shutil.copy2(source, runtime / name)
     run([python, '-m', 'pip', 'install', '-r', ROOT / 'packaging/requirements-windows.txt',
          'onnxruntime', 'numpy', 'soundfile', 'scipy', 'Unidecode', 'PyYAML', 'faster-whisper'])
     for source in ROOT.glob('*.py'):
