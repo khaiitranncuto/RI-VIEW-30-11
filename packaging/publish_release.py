@@ -16,11 +16,12 @@ session = requests.Session()
 session.headers['Authorization'] = 'Bearer ' + fields['password']
 session.headers['Accept'] = 'application/vnd.github+json'
 base = 'https://api.github.com/repos/khaiitranncuto/RI-VIEW-30-11'
-tag = 'v1.0.0'
+tag = 'v1.0.1'
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 response = session.post(base + '/releases', json={
-    'tag_name': tag, 'target_commitish': head, 'name': 'RÌ VIEW 1.0.0',
-    'body': 'Windows x64. Tự cài Python, FFmpeg và giọng local đi kèm. '
+    'tag_name': tag, 'target_commitish': head, 'name': 'RÌ VIEW 1.0.1',
+    'body': 'Gắn logo RÌ VIEW cho taskbar và cửa sổ ứng dụng, cập nhật shortcut chạy RiView.exe. '
+            'Windows x64. Tự cài Python, FFmpeg và giọng local đi kèm. '
             'Nhập API key trong ứng dụng. Giọng Ngọc Huyền có điều kiện dùng phi thương mại.\n\n'
             'SHA256 ' + hashlib.sha256(installer.read_bytes()).hexdigest(), 'draft': True}, timeout=60)
 response.raise_for_status()

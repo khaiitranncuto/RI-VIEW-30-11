@@ -39,6 +39,11 @@ def main():
                     with source.open(entry) as reader, target.open('wb') as writer:
                         shutil.copyfileobj(reader, writer)
     python = runtime / 'python.exe'
+    compiler = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    run([compiler, '/nologo', '/target:winexe', '/platform:x64',
+         '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+         '/win32icon:' + str(ROOT / 'static/brand/ri-view.ico'),
+         '/out:' + str(APP / 'RiView.exe'), ROOT / 'packaging/DesktopHost.cs'])
     # App-local MSVC runtimes let native wheels load on fresh Windows machines.
     system = Path(os.environ['WINDIR']) / 'System32'
     for name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'):
@@ -64,7 +69,7 @@ def main():
     run([python, ROOT / 'packaging/smoke_bundle.py', APP])
     manifest = {}
     for path in APP.rglob('*'):
-        if path.is_file() and '__pycache__' not in path.parts:
+        if path.is_file() and '__pycache__' not in path.parts and path.name != 'bundle-manifest.json':
             manifest[path.relative_to(APP).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     (APP / 'bundle-manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     payload = BUILD / 'payload.zip'

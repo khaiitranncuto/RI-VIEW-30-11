@@ -11,6 +11,7 @@ class Installer {
         try {
             Application.EnableVisualStyles();
             var progress = new Form { Text = "RÌ VIEW", Width = 460, Height = 130, StartPosition = FormStartPosition.CenterScreen, ControlBox = false };
+            progress.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             progress.Controls.Add(new Label { Text = "Đang cài RÌ VIEW và các thành phần đi kèm…", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleCenter });
             bool verify = args.Length == 2 && args[0] == "--verify";
             if (!verify) progress.Show();
@@ -38,19 +39,18 @@ class Installer {
                     if (File.Exists(source)) File.Copy(source, Path.Combine(stage, name), true);
                 }
             }
-            string python = Path.Combine(stage, "runtime", "pythonw.exe");
-            string script = Path.Combine(stage, "desktop.py");
+            string launcher = Path.Combine(stage, "RiView.exe");
             Type type = Type.GetTypeFromProgID("WScript.Shell");
             dynamic shell = Activator.CreateInstance(type);
             dynamic shortcut = shell.CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RÌ VIEW.lnk"));
-            shortcut.TargetPath = python;
-            shortcut.Arguments = "\"" + script + "\"";
+            shortcut.TargetPath = launcher;
+            shortcut.Arguments = "";
             shortcut.WorkingDirectory = stage;
             shortcut.IconLocation = Path.Combine(stage, "static", "brand", "ri-view.ico");
             shortcut.Save();
             File.WriteAllText(previousFile, stage);
             progress.Close();
-            Process.Start(new ProcessStartInfo(python, "\"" + script + "\"") { WorkingDirectory = stage });
+            Process.Start(new ProcessStartInfo(launcher) { WorkingDirectory = stage });
         } catch (Exception error) {
             MessageBox.Show(error.ToString(), "RÌ VIEW - Cài đặt thất bại");
         }

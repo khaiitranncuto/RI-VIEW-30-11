@@ -9,6 +9,8 @@ The installer extracts into the current user's LocalAppData and creates a deskto
 shortcut. Each installation uses a separate version directory and copies existing
 application settings forward. Prior work remains in the previous version directory.
 
+The desktop shortcut starts `RiView.exe`, which uses the RÌ VIEW icon and Windows
+application identity for its taskbar button and status window.
 Open the desktop shortcut to launch the tool in the default browser. Keep its status
 window open during processing. Gemini and online voices require Internet access.
 API keys and output folders are configured by the user in the application.
