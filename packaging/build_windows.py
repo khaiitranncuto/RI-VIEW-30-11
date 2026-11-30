@@ -39,7 +39,7 @@ def main():
                     with source.open(entry) as reader, target.open('wb') as writer:
                         shutil.copyfileobj(reader, writer)
     python = runtime / 'python.exe'
-    run([python, '-m', 'pip', 'install', '-r', ROOT / 'requirements.txt',
+    run([python, '-m', 'pip', 'install', '-r', ROOT / 'packaging/requirements-windows.txt',
          'onnxruntime', 'numpy', 'soundfile', 'scipy', 'Unidecode', 'PyYAML', 'faster-whisper'])
     for source in ROOT.glob('*.py'):
         shutil.copy2(source, APP / source.name)
@@ -55,6 +55,7 @@ def main():
                         dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '.git'))
     # Smoke test imports and the exact local voice worker runtime before packaging.
     run([python, '-c', 'import app, onnxruntime, faster_whisper'])
+    run([python, ROOT / 'packaging/smoke_bundle.py', APP])
     manifest = {}
     for path in APP.rglob('*'):
         if path.is_file() and '__pycache__' not in path.parts:
