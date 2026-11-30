@@ -43,7 +43,7 @@ def main():
     system = Path(os.environ['WINDIR']) / 'System32'
     for name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'):
         source = system / name
-        if source.exists():
+        if source.exists() and not (runtime / name).exists():
             shutil.copy2(source, runtime / name)
     run([python, '-m', 'pip', 'install', '-r', ROOT / 'packaging/requirements-windows.txt',
          'onnxruntime', 'numpy', 'soundfile', 'scipy', 'Unidecode', 'PyYAML', 'faster-whisper'])
