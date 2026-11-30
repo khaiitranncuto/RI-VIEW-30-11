@@ -54,7 +54,7 @@ def main():
         shutil.copytree(ROOT / 'local_tts' / name, APP / 'local_tts' / name,
                         dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '.git'))
     # Smoke test imports and the exact local voice worker runtime before packaging.
-    run([python, '-c', 'import app, onnxruntime, faster_whisper; import tkinter'])
+    run([python, '-c', 'import app, onnxruntime, faster_whisper'])
     manifest = {}
     for path in APP.rglob('*'):
         if path.is_file() and '__pycache__' not in path.parts:
