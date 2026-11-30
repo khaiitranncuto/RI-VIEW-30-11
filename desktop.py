@@ -16,9 +16,9 @@ def main():
     ready_stream = sys.stdout
     sys.stdout = open(root / 'logs/desktop.log', 'a', encoding='utf-8', buffering=1)
     sys.stderr = sys.stdout
+    from app import app
     from process_utils import install_hidden_subprocess_policy
     install_hidden_subprocess_policy()
-    from app import app
     from werkzeug.serving import make_server
     server = make_server('127.0.0.1', 0, app, threaded=True)
     url = f'http://127.0.0.1:{server.server_port}'

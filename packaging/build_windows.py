@@ -69,7 +69,10 @@ def main():
     run([python, ROOT / 'packaging/smoke_bundle.py', APP])
     manifest = {}
     for path in APP.rglob('*'):
-        if path.is_file() and '__pycache__' not in path.parts and path.name != 'bundle-manifest.json':
+        relative = path.relative_to(APP)
+        if (path.is_file() and '__pycache__' not in path.parts
+                and relative.parts[0] not in ('logs', '.cache', '.jobs')
+                and path.name != 'bundle-manifest.json'):
             manifest[path.relative_to(APP).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     (APP / 'bundle-manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     payload = BUILD / 'payload.zip'
