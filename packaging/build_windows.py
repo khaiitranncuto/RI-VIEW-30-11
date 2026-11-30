@@ -78,6 +78,7 @@ def main():
     run([compiler, '/nologo', '/target:winexe', '/platform:x64',
          '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
          '/reference:System.Windows.Forms.dll',
+         '/reference:System.Drawing.dll',
          '/reference:Microsoft.CSharp.dll',
          '/win32icon:' + str(ROOT / 'static/brand/ri-view.ico'),
          '/resource:' + str(payload) + ',payload.zip',

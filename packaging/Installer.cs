@@ -9,6 +9,11 @@ class Installer {
     [STAThread]
     static void Main() {
         try {
+            Application.EnableVisualStyles();
+            var progress = new Form { Text = "RÌ VIEW", Width = 460, Height = 130, StartPosition = FormStartPosition.CenterScreen, ControlBox = false };
+            progress.Controls.Add(new Label { Text = "Đang cài RÌ VIEW và các thành phần đi kèm…", Dock = DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleCenter });
+            progress.Show();
+            Application.DoEvents();
             string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RiView");
             string version = Guid.NewGuid().ToString("N");
             string stage = Path.Combine(home, "versions", version);
@@ -20,6 +25,7 @@ class Installer {
                     if (!target.StartsWith(stage + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new Exception("Invalid archive path");
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
                     entry.ExtractToFile(target);
+                    Application.DoEvents();
                 }
             }
             string previousFile = Path.Combine(home, "current.txt");
@@ -41,6 +47,7 @@ class Installer {
             shortcut.IconLocation = Path.Combine(stage, "static", "brand", "ri-view.ico");
             shortcut.Save();
             File.WriteAllText(previousFile, stage);
+            progress.Close();
             Process.Start(new ProcessStartInfo(python, "\"" + script + "\"") { WorkingDirectory = stage });
         } catch (Exception error) {
             MessageBox.Show(error.ToString(), "RÌ VIEW - Cài đặt thất bại");
