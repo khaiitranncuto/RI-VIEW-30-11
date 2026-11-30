@@ -45,7 +45,7 @@ def main():
         source = system / name
         if source.exists() and not (runtime / name).exists():
             shutil.copy2(source, runtime / name)
-    run([python, '-m', 'pip', 'install', '-r', ROOT / 'packaging/requirements-windows.txt',
+    run([python, '-m', 'pip', 'install', '--no-compile', '--no-warn-script-location', '-r', ROOT / 'packaging/requirements-windows.txt',
          'onnxruntime', 'numpy', 'soundfile', 'scipy', 'Unidecode', 'PyYAML', 'faster-whisper'])
     for source in ROOT.glob('*.py'):
         shutil.copy2(source, APP / source.name)
