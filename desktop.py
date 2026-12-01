@@ -6,6 +6,9 @@ import subprocess
 from pathlib import Path
 
 
+DESKTOP_PORT = 55273
+
+
 def main():
     root = Path(__file__).resolve().parent
     if '--server' not in sys.argv:
@@ -20,7 +23,9 @@ def main():
     from process_utils import install_hidden_subprocess_policy
     install_hidden_subprocess_policy()
     from werkzeug.serving import make_server
-    server = make_server('127.0.0.1', 0, app, threaded=True)
+    # Browser preferences belong to this origin, including its port.
+    port = 0 if '--ephemeral-port' in sys.argv else DESKTOP_PORT
+    server = make_server('127.0.0.1', port, app, threaded=True)
     url = f'http://127.0.0.1:{server.server_port}'
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ready_stream.write('RI_VIEW_READY ' + url + '\n')

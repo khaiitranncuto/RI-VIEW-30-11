@@ -20,7 +20,8 @@ with app.test_client() as client:
     assert response.status_code == 200, response.status_code
     assert client.get('/static/brand/ri-view.ico').status_code == 200
 subprocess.run([get_ffmpeg_exe(), '-version'], check=True, capture_output=True)
-server = subprocess.Popen([str(root / 'runtime/python.exe'), str(root / 'desktop.py'), '--server'],
+server = subprocess.Popen([str(root / 'runtime/python.exe'), str(root / 'desktop.py'), '--server',
+                           '--ephemeral-port'],
                           cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True)
 ready = queue.Queue()
