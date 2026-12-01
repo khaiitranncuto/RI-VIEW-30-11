@@ -47,17 +47,18 @@ document.addEventListener('DOMContentLoaded', () => {
             container.appendChild(row);
             row.querySelector('input').oninput = event => {
                 document.getElementById(`voice-value-${key}`).textContent = event.target.value;
-                document.getElementById('voice-save-status').textContent = 'Chưa lưu';
+                saveVoiceSettings();
             };
         }
     }
     select.addEventListener('change', () => { load(); document.getElementById('voice-save-status').textContent = ''; });
-    document.getElementById('save-voice-settings').onclick = () => {
+    function saveVoiceSettings() {
         const saved = readSaved(); saved[select.value] = currentVoiceSettings();
         localStorage.setItem('voice_settings_v1', JSON.stringify(saved));
         document.getElementById('voice-save-status').textContent = 'Đã lưu cho giọng này';
-    };
-    document.getElementById('reset-voice-settings').onclick = () => { load({}); document.getElementById('voice-save-status').textContent = 'Đã đặt lại — chưa lưu'; };
+    }
+    document.getElementById('save-voice-settings').onclick = saveVoiceSettings;
+    document.getElementById('reset-voice-settings').onclick = () => { load({}); saveVoiceSettings(); };
     load();
 });
 let apiVerificationController = null;
@@ -183,7 +184,7 @@ const dom = {
 const UI_PREFERENCES_KEY = 'review_tool_ui_preferences_v1';
 const persistedControlIds = [
     'model-select', 'thinking-effort-select', 'video-select', 'style-select',
-    'review-minutes', 'enable-multi-voice', 'voice-select', 'voice-rate-slider',
+    'review-minutes', 'custom-prompt', 'enable-multi-voice', 'voice-select', 'voice-rate-slider',
     'gemini-voice-select', 'gemini-voice-style', 'bgm-select',
     'bgm-volume-slider', 'filter-mirror', 'filter-zoom', 'filter-ken-burns',
     'filter-contrast', 'filter-speed', 'enable-subtitles',
@@ -211,7 +212,7 @@ function restoreControlValue(control, savedValue) {
         return true;
     }
     if (control.tagName === 'SELECT' &&
-        !Array.from(control.options).some(option => option.value === String(savedValue))) {
+        !Array.from(control.options).some(option => !option.disabled && option.value === String(savedValue))) {
         return false;
     }
     control.value = String(savedValue);
@@ -221,13 +222,23 @@ function restoreControlValue(control, savedValue) {
 function restoreUiPreferences() {
     const preferences = readUiPreferences();
     const controls = preferences.controls || {};
+    const savedVideo = controls['video-select'];
+    let migrated = false;
+    if (!preferences.reviewMinutesByVideo && savedVideo && controls['review-minutes'] !== undefined) {
+        preferences.reviewMinutesByVideo = { [savedVideo]: controls['review-minutes'] };
+        migrated = true;
+    }
     if (preferences.recap_pacing_version !== 1 && Number(controls['voice-rate-slider']) === 0) {
         controls['voice-rate-slider'] = '20';
+        migrated = true;
+    }
+    if (migrated) {
         localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify({
             ...preferences, controls, recap_pacing_version: 1
         }));
     }
     persistedControlIds.forEach(id => restoreControlValue(document.getElementById(id), controls[id]));
+    dom.voiceSelect.dispatchEvent(new Event('change'));
 
     const aspectRatio = preferences.aspect_ratio;
     const aspectInput = aspectRatio
@@ -265,35 +276,34 @@ function syncPersistedUiDisplays() {
     }
 }
 
-function saveUiPreferences() {
+function saveUiPreference(control) {
     const previous = readUiPreferences();
-    const controls = { ...(previous.controls || {}) };
-    persistedControlIds.forEach(id => {
-        const control = document.getElementById(id);
-        if (!control) return;
-        controls[id] = control.type === 'checkbox' ? control.checked : control.value;
-    });
-    const aspectRatio = document.querySelector('input[name="aspect_ratio"]:checked')?.value || '';
+    const value = control.type === 'checkbox' ? control.checked : control.value;
+    if (control.name === 'aspect_ratio') {
+        previous.aspect_ratio = value;
+    } else {
+        previous.controls = { ...previous.controls, [control.id]: value };
+        if (control.id === 'review-minutes' && dom.videoSelect.value) {
+            previous.reviewMinutesByVideo = { ...previous.reviewMinutesByVideo, [dom.videoSelect.value]: value };
+        }
+    }
     localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify({
-        controls, aspect_ratio: aspectRatio, recap_pacing_version: 1
+        ...previous, recap_pacing_version: 1
     }));
 }
 
 function setupUiPreferencePersistence() {
-    let inputTimer = null;
     document.addEventListener('change', event => {
         const target = event.target;
         if (persistedControlIds.includes(target?.id) || target?.name === 'aspect_ratio') {
             if (target?.name === 'aspect_ratio') updateAspectRatioCards();
-            saveUiPreferences();
+            saveUiPreference(target);
         }
     });
     document.addEventListener('input', event => {
         if (!persistedControlIds.includes(event.target?.id)) return;
-        window.clearTimeout(inputTimer);
-        inputTimer = window.setTimeout(saveUiPreferences, 120);
+        saveUiPreference(event.target);
     });
-    window.addEventListener('beforeunload', saveUiPreferences);
 }
 
 // =====================================================================
@@ -702,7 +712,7 @@ async function loadInitialData() {
     state.apiKey = state.apiKeys[0] || '';
     state.groqApiKey = localStorage.getItem('groq_api_key') || '';
     if (dom.groqApiKeyInput) dom.groqApiKeyInput.value = state.groqApiKey;
-    state.thinkingEffort = localStorage.getItem('gemini_thinking_effort') || 'low';
+    state.thinkingEffort = savedControlValue('thinking-effort-select') || localStorage.getItem('gemini_thinking_effort') || 'low';
     if (dom.thinkingEffortSelect) dom.thinkingEffortSelect.value = state.thinkingEffort;
     
     // Tai danh sach video va nhac nen co san
@@ -731,6 +741,7 @@ function populateGeminiModelOptions(primaryData) {
     if (!primaryData || !primaryData.models || !primaryData.models.length || !dom.modelSelect) return;
     const modelSelect = dom.modelSelect;
     const currentVal = modelSelect.value;
+    const savedVal = savedControlValue('model-select');
     modelSelect.innerHTML = '';
     const modelRows = (primaryData.all_models || primaryData.models.map(item => (
         typeof item === 'string' ? { id: item, selectable: true } : item
@@ -764,7 +775,7 @@ function populateGeminiModelOptions(primaryData) {
         modelSelect.appendChild(opt);
     });
 
-    if (!currentVal || !sorted.some(row => row.id === currentVal && row.selectable)) {
+    if (!restoreControlValue(modelSelect, savedVal) && !restoreControlValue(modelSelect, currentVal)) {
         const firstSelectable = Array.from(modelSelect.options).findIndex(opt => !opt.disabled);
         modelSelect.selectedIndex = Math.max(0, firstSelectable);
     }
@@ -914,12 +925,6 @@ async function loadVideosList() {
             if (automaticVideo !== state.selectedVideo) resetProjectData(automaticVideo);
             checkNextStep1Availability();
             await loadVideoDurationSuggestion(automaticVideo);
-            const savedVideo = savedControlValue('video-select');
-            const savedMinutes = savedControlValue('review-minutes');
-            if (savedVideo === automaticVideo && savedMinutes !== undefined) {
-                dom.reviewMinutes.value = savedMinutes;
-                updateReviewMinutesHint();
-            }
         }
     } catch (err) {
         showToast('Không thể tải danh sách video.', 'error');
@@ -928,15 +933,23 @@ async function loadVideosList() {
 
 async function loadVideoDurationSuggestion(videoName) {
     if (!videoName || !dom.reviewMinutes) return;
+    const preferences = readUiPreferences();
+    const savedMinutes = preferences.reviewMinutesByVideo?.[videoName];
+    dom.reviewMinutes.value = savedMinutes ?? '';
+    delete dom.reviewMinutes.dataset.sourceMinutes;
     try {
         const res = await fetch(`/api/video-info?video_name=${encodeURIComponent(videoName)}`);
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.message || 'Không đọc được video');
-        dom.reviewMinutes.value = Number(data.suggested_review_minutes).toFixed(1);
+        if (dom.videoSelect.value !== videoName) return;
+        if (savedMinutes === undefined && dom.reviewMinutes.value === ''
+            && readUiPreferences().reviewMinutesByVideo?.[videoName] === undefined) {
+            dom.reviewMinutes.value = Number(data.suggested_review_minutes).toFixed(1);
+        }
         dom.reviewMinutes.dataset.sourceMinutes = String(data.source_duration_minutes);
         updateReviewMinutesHint();
     } catch (err) {
-        dom.reviewMinutes.value = '';
+        if (dom.videoSelect.value !== videoName) return;
         if (dom.reviewMinutesHint) {
             dom.reviewMinutesHint.textContent = 'Không đọc được thời lượng; chọn lại video để thử lại.';
         }
@@ -1171,6 +1184,68 @@ function handleFileUpload(file, progressBox, type, callback) {
 // STEP 2: AI SCRIPT GENERATOR
 // =====================================================================
 let analysisInProgress = false;
+let cancelAnalysisPoll = null;
+let analysisResetPending = false;
+
+function setupAnalysisReset() {
+    const trigger = document.getElementById('btn-reset-analysis');
+    const dialog = document.getElementById('analysis-reset-dialog');
+    const confirm = document.getElementById('btn-confirm-analysis-reset');
+    const cancel = document.getElementById('btn-cancel-analysis-reset');
+    const videoLabel = document.getElementById('analysis-reset-video');
+    const errorBox = document.getElementById('analysis-reset-error');
+    let resetVideo = '';
+
+    trigger.addEventListener('click', () => {
+        resetVideo = dom.videoSelect.value;
+        if (!resetVideo) {
+            showToast('Hãy chọn video cần Reset.', 'error');
+            return;
+        }
+        videoLabel.textContent = resetVideo;
+        errorBox.classList.add('hidden');
+        dialog.showModal();
+    });
+    dialog.addEventListener('cancel', event => {
+        if (analysisResetPending) event.preventDefault();
+    });
+    confirm.addEventListener('click', async () => {
+        if (analysisResetPending) return;
+        analysisResetPending = true;
+        confirm.disabled = cancel.disabled = true;
+        confirm.textContent = 'Đang xóa…';
+        errorBox.classList.add('hidden');
+        try {
+            const res = await fetch('/api/analysis/reset', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ video_name: resetVideo })
+            });
+            const result = await res.json();
+            if (!res.ok || !result.success) throw new Error(result.message || 'Chưa xóa được checkpoint.');
+            if (state.selectedVideo === resetVideo || dom.videoSelect.value === resetVideo) {
+                if (cancelAnalysisPoll) cancelAnalysisPoll();
+                cancelAnalysisPoll = null;
+                localStorage.removeItem(`analysis_for_render_${state.scriptProjectId || state.projectId}`);
+                resetProjectData(resetVideo);
+                setAnalysisButtonsBusy(false);
+                if (dom.btnQuickVideo) {
+                    dom.btnQuickVideo.innerHTML = '<i class="fa-solid fa-bolt"></i> TẠO VIDEO NHANH';
+                }
+                dom.scriptGenLoading.classList.add('hidden');
+            }
+            dialog.close();
+            showToast('Đã xóa checkpoint. Lần phân tích sau sẽ chạy từ đầu.', 'success');
+        } catch (error) {
+            errorBox.textContent = error.message;
+            errorBox.classList.remove('hidden');
+        } finally {
+            analysisResetPending = false;
+            confirm.disabled = cancel.disabled = false;
+            confirm.textContent = 'Xóa checkpoint';
+        }
+    });
+}
 
 function setAnalysisButtonsBusy(busy) {
     analysisInProgress = busy;
@@ -1179,7 +1254,7 @@ function setAnalysisButtonsBusy(busy) {
 }
 
 async function generateScript(options = {}) {
-    if (analysisInProgress) {
+    if (analysisInProgress || analysisResetPending) {
         showToast('Gemini đang tạo kịch bản, vui lòng chờ hoàn tất.', 'error');
         return false;
     }
@@ -1208,7 +1283,7 @@ async function generateScript(options = {}) {
     state.groqApiKey = dom.groqApiKeyInput ? dom.groqApiKeyInput.value.trim() : '';
     state.thinkingEffort = dom.thinkingEffortSelect ? dom.thinkingEffortSelect.value : 'low';
     localStorage.setItem('gemini_thinking_effort', state.thinkingEffort);
-    const requestedProjectId = state.projectId;
+    let requestedProjectId = state.projectId;
     
     const style = dom.styleSelect.value;
     const customPromptText = dom.customPrompt.value;
@@ -1244,6 +1319,7 @@ async function generateScript(options = {}) {
         return false;
     }
 
+    if (state.projectId !== requestedProjectId || analysisResetPending) return false;
     setAnalysisButtonsBusy(true);
     dom.scriptGenLoading.classList.remove('hidden');
     // Invalidate every derived value from the previous Gemini result now.
@@ -1278,13 +1354,17 @@ async function generateScript(options = {}) {
             })
         });
         const data = await res.json();
+        if (state.projectId !== requestedProjectId) return false;
         
         if (data.success) {
+            if (data.project_id) {
+                state.projectId = requestedProjectId = data.project_id;
+            }
             // Bắt đầu Polling tiến trình AI
             if (data.resumed) {
                 showToast('Đang tiếp tục từ checkpoint; giữ lại các nhóm câu đã hoàn thành.', 'success');
             }
-            pollTaskStatus(data.task_id, (statusData) => {
+            cancelAnalysisPoll = pollTaskStatus(data.task_id, (statusData) => {
                 if (state.projectId !== requestedProjectId || state.selectedVideo !== requestedVideo) return;
                 updateScriptLoading(statusData.progress, statusData.message, 'AI Phân Tích Khung Hình');
             }, async (scriptResult, taskData) => {
@@ -1358,6 +1438,7 @@ async function generateScript(options = {}) {
             return false;
         }
     } catch (err) {
+        if (state.projectId !== requestedProjectId) return false;
         dom.scriptGenLoading.classList.add('hidden');
         setAnalysisButtonsBusy(false);
         showToast('Lỗi gửi yêu cầu viết kịch bản.', 'error');
@@ -1928,7 +2009,7 @@ function pollTaskStatus(taskId, onProgress, onSuccess, onError) {
                 // Cap nhat progress len 100% truoc khi goi onSuccess
                 onProgress({ ...data, progress: 100, message: 'Hoan thanh!' });
                 onSuccess(data.result, data);
-            } else if (data.status === 'failed' || data.status === 'not_found') {
+            } else if (['failed', 'not_found', 'cancelled'].includes(data.status)) {
                 finished = true;
                 clearInterval(timer);
                 // Đẩy log lỗi cuối cùng lên terminal trước khi hiện thông báo.
@@ -1949,6 +2030,10 @@ function pollTaskStatus(taskId, onProgress, onSuccess, onError) {
             polling = false;
         }
     }, 2000);
+    return () => {
+        finished = true;
+        clearInterval(timer);
+    };
 }
 
 // =====================================================================
@@ -2056,12 +2141,13 @@ function setupEventListeners() {
             resetProjectData(filename);
             checkNextStep1Availability();
             loadVideoDurationSuggestion(filename);
-            saveUiPreferences();
+            saveUiPreference(dom.videoSelect);
         });
     });
     
     // Button Step 1 -> Step 2
     dom.btnToStep2.addEventListener('click', continueToScriptStep);
+    setupAnalysisReset();
     
     // AI Scriptwriter Button
     dom.btnGenerateScript.addEventListener('click', generateScript);
@@ -2133,25 +2219,14 @@ function setupEventListeners() {
     // Su kien toggle hien thi phu de
     const toggleSubtitles = document.getElementById('enable-subtitles');
     if (toggleSubtitles) {
-        toggleSubtitles.addEventListener('change', (e) => {
-            const previewBox = document.getElementById('subtitle-preview-box');
-            if(e.target.checked) {
-                if(previewBox) previewBox.style.opacity = '1';
-                dom.subSize.disabled = false;
-                dom.subColor.disabled = false;
-            } else {
-                if(previewBox) previewBox.style.opacity = '0.3';
-                dom.subSize.disabled = true;
-                dom.subColor.disabled = true;
-            }
-        });
+        toggleSubtitles.addEventListener('change', syncPersistedUiDisplays);
     }
     
     // Drag/Drop BGM Upload Setup
     setupDragAndDrop(dom.bgmDropZone, dom.bgmFileInput, dom.bgmUploadProgress, 'bgm', (filename) => {
         loadBgmsList().then(() => {
             dom.bgmSelect.value = filename;
-            saveUiPreferences();
+            saveUiPreference(dom.bgmSelect);
         });
     });
     
@@ -2167,7 +2242,7 @@ function setupEventListeners() {
         
         const size = parseInt(dom.subSize.value) || 42;
         const color = dom.subColor.value || '#FFFFFF';
-        const opacity = parseInt(dom.subOpacity.value) || 150;
+        const opacity = Number(dom.subOpacity.value);
         
         // Tinh toan nhu backend: ASS Fontsize = user_px * 384 / 1080
         // Preview scale: preview box ~200px cao, video that 1080px => ty le ~0.185
@@ -2178,6 +2253,11 @@ function setupEventListeners() {
         previewText.style.fontSize = `${scaledSize}px`;
         previewText.style.color = color;
         previewText.style.background = `rgba(0, 0, 0, ${bgAlpha})`;
+        document.querySelectorAll('.preset-chip[data-size]').forEach(chip => {
+            chip.classList.toggle('active', chip.dataset.size === dom.subSize.value
+                && chip.dataset.color.toLowerCase() === dom.subColor.value.toLowerCase()
+                && chip.dataset.opacity === dom.subOpacity.value);
+        });
     }
     
     dom.subSize.addEventListener('input', updateSubtitlePreview);
@@ -2195,10 +2275,7 @@ function setupEventListeners() {
             dom.subColor.value = color;
             dom.subOpacity.value = opacity;
             
-            // Cap nhat active state
-            document.querySelectorAll('.preset-chip').forEach(c => c.classList.remove('active'));
-            chip.classList.add('active');
-            
+            [dom.subSize, dom.subColor, dom.subOpacity].forEach(saveUiPreference);
             updateSubtitlePreview();
             showToast('Đã áp dụng mẫu phụ đề!', 'success');
         });
@@ -2225,10 +2302,8 @@ function setupEventListeners() {
 // =====================================================================
 document.addEventListener('DOMContentLoaded', () => {
     restoreUiPreferences();
+    setupUiPreferencePersistence();
     loadInitialData().then(() => {
-        // Bind only after asynchronous selects have their options, so a fast
-        // close cannot replace a previously saved choice with a loading value.
-        setupUiPreferencePersistence();
         resumePersistedRender();
     });
     loadSfxList();
@@ -2246,6 +2321,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     dom.customPrompt.value = promptText;
                 }
                 dom.customPrompt.focus();
+                saveUiPreference(dom.customPrompt);
                 // Hieu ung visual: chip sang len
                 chip.style.borderColor = 'var(--accent-green)';
                 chip.style.color = 'var(--accent-green)';
@@ -2269,6 +2345,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     dom.customPrompt.value = '- [Cảm xúc]: ' + insertText;
                 }
                 dom.customPrompt.focus();
+                saveUiPreference(dom.customPrompt);
                 showToast('Đã chèn lệnh cảm xúc!', 'success');
             }
         });
@@ -2295,7 +2372,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     dom.bgmSelect.selectedIndex = i;
                     found = true;
                     // Kich hoat event change
-                    dom.bgmSelect.dispatchEvent(new Event('change'));
+                    dom.bgmSelect.dispatchEvent(new Event('change', { bubbles: true }));
                     break;
                 }
             }

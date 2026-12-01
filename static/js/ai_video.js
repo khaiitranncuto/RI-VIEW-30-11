@@ -11,6 +11,19 @@ document.addEventListener('DOMContentLoaded', () => {
     
     const aspectRatio = document.getElementById('aspect-ratio');
     const voiceSelect = document.getElementById('voice-select');
+
+    function saveOption(event) {
+        const control = event.currentTarget;
+        localStorage.setItem(`ai_video_option_${control.id}`, control.value);
+    }
+    for (const control of [stylePrompt, aspectRatio, voiceSelect]) {
+        const saved = localStorage.getItem(`ai_video_option_${control.id}`);
+        if (saved !== null && (!control.options || Array.from(control.options).some(option => option.value === saved))) {
+            control.value = saved;
+        }
+        control.addEventListener('input', saveOption);
+        control.addEventListener('change', saveOption);
+    }
     
     const btnStartRender = document.getElementById('btn-start-render');
     const renderProgressBox = document.getElementById('render-progress-box');
@@ -125,6 +138,7 @@ document.addEventListener('DOMContentLoaded', () => {
     styleChips.forEach(chip => {
         chip.addEventListener('click', () => {
             stylePrompt.value = chip.getAttribute('data-style');
+            stylePrompt.dispatchEvent(new Event('input'));
         });
     });
 

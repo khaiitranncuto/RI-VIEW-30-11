@@ -12,7 +12,7 @@
     <!-- FontAwesome for Premium Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=analysis-reset">
 </head>
 <body>
     <!-- Background Blur Decorative Blobs -->
@@ -237,8 +237,18 @@
                 </div>
 
                 <div class="panel-actions">
+                    <button type="button" class="btn btn-secondary" id="btn-reset-analysis"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset</button>
                     <button type="button" class="btn btn-primary" id="btn-to-step2">Tiếp tục: Tạo Kịch Bản <i class="fa-solid fa-arrow-right"></i></button>
                 </div>
+                <dialog id="analysis-reset-dialog" class="analysis-reset-dialog" aria-labelledby="analysis-reset-title" aria-describedby="analysis-reset-description">
+                    <h2 id="analysis-reset-title">Xóa checkpoint?</h2>
+                    <p id="analysis-reset-description">Toàn bộ checkpoint của <strong id="analysis-reset-video"></strong> sẽ bị xóa. Lượt phân tích đang chạy sẽ dừng và lần tiếp theo sẽ bắt đầu từ đầu.</p>
+                    <p id="analysis-reset-error" class="hidden" role="alert"></p>
+                    <form method="dialog" class="analysis-reset-actions">
+                        <button class="btn btn-secondary" id="btn-cancel-analysis-reset" autofocus>Hủy</button>
+                        <button type="button" class="btn analysis-reset-confirm" id="btn-confirm-analysis-reset">Xóa checkpoint</button>
+                    </form>
+                </dialog>
             </section>
 
             <!-- ================= STEP 2: AI SCRIPT GENERATOR ================= -->
@@ -828,6 +838,6 @@
     <div class="toast-container" id="toast-container"></div>
 
     <!-- Core Scripts -->
-    <script src="/static/js/main.js?v=tts-concurrency-20261125"></script>
+    <script src="/static/js/main.js?v=option-persistence"></script>
 </body>
 </html>

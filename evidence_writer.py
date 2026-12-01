@@ -20,6 +20,8 @@ VIETNAMESE_WRITER_RULE = (
     'Khong tu gan nguoi noi neu nguon chua xac nhan. Tu kiem tra tung cau truoc khi tra JSON.\n'
     'NGÔN NGỮ BẮT BUỘC: Toàn bộ lời recap trong text, paragraph hoặc tts '
     'phải bằng tiếng Việt có dấu. CHỈ tên người/nhân vật được giữ nguyên tiếng Anh. '
+    'Vai trò và quan hệ gia đình phải gọi bằng tiếng Việt, kể cả khi nguồn dùng làm tên. '
+    'Ví dụ “Nobita’s mom” là “mẹ của Nobita”, “villain” là “kẻ phản diện” khi dữ kiện xác nhận vai trò. '
     'Tên bảo bối, đồ vật, địa danh, tổ chức và mọi phần lời kể phải bằng tiếng Việt. '
     'Tên tiếng Anh trong fact/spoken_text không phải ngoại lệ. Dùng tên tiếng Việt '
     'đã được nguồn xác nhận; nếu chưa có, dùng mô tả chức năng/đặc điểm tiếng Việt '
@@ -57,14 +59,15 @@ QUOTED_RECAP_NAME = re.compile(
 
 
 def localize_quoted_recap_names(text):
-    """Keep a Vietnamese name or fall back to the category stated in the draft."""
+    """Localize quoted object names and English character labels in the draft."""
     def replace(match):
         name = next(match[key] for key in ('double', 'curly', 'single', 'soft') if match[key]).strip()
         if re.search(r'[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]', name, re.I):
             return f"{match['label']} {name}"
         return match['label']
 
-    return QUOTED_RECAP_NAME.sub(replace, text)
+    from recap_pipeline import localize_character_labels
+    return localize_character_labels(QUOTED_RECAP_NAME.sub(replace, text))
 
 
 def require_narrator_text(text, event_id):

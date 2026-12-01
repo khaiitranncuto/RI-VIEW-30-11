@@ -223,14 +223,99 @@ def _extend_recap_event_ends(edits, clips):
                             extended_by=max(0.0, length - edit['original_source_duration']))
 
 
+def _event_step_spans(clip, duration, source_end, excluded_shots):
+    """Give each confirmed moment screen time before extending any one shot."""
+    from narrative_first import fit_selected_shots
+
+    windows = {}
+    for shot in clip['shots']:
+        left = shot['start']
+        right = min(shot['end'], source_end) if source_end is not None else shot['end']
+        allowed = [(left, right)]
+        for excluded in excluded_shots:
+            a, b = float(excluded['start_seconds']), float(excluded['end_seconds'])
+            allowed = [piece for start, end in allowed
+                       for piece in ((start, min(end, a)), (max(start, b), end))
+                       if piece[1] > piece[0]]
+        for start, end in allowed:
+            if end <= start:
+                continue
+            points = [point for point in shot['anchors'] if start <= point < end]
+            for point in points or [(start + end) / 2]:
+                if point not in windows or end - start < windows[point][1] - windows[point][0]:
+                    windows[point] = (start, end)
+    points = sorted(windows)
+    edges = [-math.inf, *((a + b) / 2 for a, b in zip(points, points[1:])), math.inf]
+    bounds = [(max(windows[point][0], left), min(windows[point][1], right))
+              for point, left, right in zip(points, edges, edges[1:])]
+    capacity = [right - left for left, right in bounds]
+    remaining = min(duration, sum(capacity))
+    lengths = [0.0] * len(bounds)
+    fractions = clip.get('step_duration_fractions') or []
+    if len(fractions) == len(bounds):
+        lengths = [min(room, duration * fraction) for room, fraction in zip(capacity, fractions)]
+        remaining -= sum(lengths)
+    order = sorted(range(len(bounds)), key=lambda i: capacity[i] - lengths[i])
+    for allocated, i in enumerate(order):
+        extra = min(capacity[i] - lengths[i], remaining / (len(bounds) - allocated))
+        lengths[i] += extra
+        remaining -= extra
+    spans = []
+    for (left, right), point, length in zip(bounds, points, lengths):
+        if length <= 0:
+            continue
+        (start, length), = fit_selected_shots(left, right, [point], length)
+        if spans and abs(sum(spans[-1]) - start) < 1e-6:
+            previous, previous_length = spans[-1]
+            spans[-1] = (previous, previous_length + length)
+        else:
+            spans.append((start, length))
+    return spans
+
+
 def verified_recap_edits(durations, clips, *, source_end=None, excluded_shots=()):
     """Fit TTS to planned cuts using only confirmed source ranges."""
     if len(durations) != len(clips):
         raise ValueError('VISUAL_PLAN_SENTENCE_TARGET_MISMATCH')
     edits = []
     for index, (duration, clip) in enumerate(zip(durations, clips)):
-        cuts = [tuple(span) for span in clip['planned_cuts']]
         wanted = float(duration)
+        if clip.get('event_step_edit'):
+            cuts = _event_step_spans(clip, wanted, source_end, excluded_shots)
+            if not cuts:
+                # Reuse the last readable frame for this unit instead of
+                # borrowing an unrelated action from another source window.
+                previous = next((edit['shot_spans'][-1] for edit in reversed(edits)
+                                 if edit['shot_spans']), None)
+                if previous:
+                    last_start, last_length = previous
+                    length = min(1 / 30, last_length, wanted)
+                    cuts = [(last_start + last_length - length, length)]
+                else:
+                    for following in clips[index + 1:]:
+                        cuts = _event_step_spans(following, min(wanted, 1 / 30),
+                                                 source_end, excluded_shots)[:1]
+                        if cuts:
+                            break
+                    if not cuts and source_end and source_end > 0:
+                        nearby = min(max(0.0, clip['source_start']), max(0.0, source_end - 1 / 30))
+                        fallback = {'shots': [{'start': 0.0, 'end': source_end, 'anchors': [nearby]}]}
+                        frames = _event_step_spans(fallback, min(wanted, 1 / 30),
+                                                  source_end, excluded_shots)
+                        if frames:
+                            start, _ = min(frames, key=lambda span: abs(span[0] - nearby))
+                            end = limit_to_story_footage(start, start, source_end, excluded_shots)
+                            cuts = [(start, min(wanted, 1 / 30, end - start))]
+            available = sum(length for _, length in cuts)
+            start = cuts[0][0] if cuts else clip['source_start']
+            end = sum(cuts[-1]) if cuts else start
+            edits.append(dict(index=index, unit_id=clip['unit_id'], source_start=start,
+                              source_duration=available, output_duration=wanted, playback_speed=1.0,
+                              has_range=bool(cuts), hold_duration=max(0.0, wanted - available),
+                              original_source_duration=available, extended_by=0.0,
+                              shot_count=len(cuts), visual_window_end=end, shot_spans=cuts))
+            continue
+        cuts = [tuple(span) for span in clip['planned_cuts']]
         nominal = sum(length for _, length in cuts)
         anchors = [point for shot in clip.get('shots', []) for point in shot.get('anchors', [])]
         if wanted < nominal:
@@ -282,6 +367,8 @@ def verified_recap_edits(durations, clips, *, source_end=None, excluded_shots=()
         edit['timeline_start'] = cursor
         cursor += edit['output_duration']
         edit['timeline_end'] = cursor
+    if any(clip.get('event_step_edit') for clip in clips):
+        return edits
     _rebalance_shared_recap_windows(edits, clips)
     _extend_recap_event_ends(edits, clips)
     if source_end is not None:
@@ -1569,6 +1656,10 @@ def repair_tts_to_verified_footage(texts, paths, durations, cues, voices, rate,
         if edit['hold_duration'] <= 1 / 30:
             continue
         clip = clips[index]
+        if clip.get('event_step_edit'):
+            # A shorter rewrite can drop a required action. Keep the verified
+            # narration and let the editor hold the last matching frame.
+            continue
         target = min(edit['original_source_duration'], edit['source_duration'] * .95)
         affected.append(dict(unit_id=clip['unit_id'], text=texts[index],
             actual_seconds=round(durations[index], 2),
@@ -1630,6 +1721,23 @@ def repair_tts_to_verified_footage(texts, paths, durations, cues, voices, rate,
         log('WARNING', 'Đã kéo END hết phần hình còn trống; giữ khung cuối để xuất tiếp.',
             ', '.join(f"{edit['unit_id']}: {edit['hold_duration']:.2f}s" for edit in remaining))
     return repaired
+
+
+def _time_event_step_edits(options, texts, durations, word_cues):
+    from tts_engine import _word_locked_beat_boundaries
+
+    clips = options.get('locked_recap_clips') or []
+    for clip, text, duration, cues in zip(clips, texts, durations, word_cues):
+        if not clip.get('event_step_edit') or not cues:
+            continue
+        clauses = re.split(r',\s+|\s+(?=(?:rồi|sau đó)\s)', text, flags=re.I)
+        if len(clauses) < 2:
+            continue
+        boundaries = _word_locked_beat_boundaries(
+            [{'text': clause} for clause in clauses], cues, duration)
+        if boundaries and all(b - a >= 1 / 30 for a, b in zip(boundaries, boundaries[1:])):
+            clip['step_duration_fractions'] = [(b - a) / duration
+                                               for a, b in zip(boundaries, boundaries[1:])]
 
 
 def _locked_render_tts(texts, paths, durations, cues, raw_texts, voice, rate,
@@ -1715,6 +1823,7 @@ def export_capcut_package(task_id, input_video_path, bgm_path, bgm_volume, voice
         raise_recap_subtitles(ass_path)
         update_status_fn(50, "Dang xu ly hinh anh lach ban quyen (Pipeline 3 buoc)...")
         master_video_path = os.path.join(temp_dir, "master_video_raw.mp4")
+        _time_event_step_edits(options, clean_sentences, durations, word_cues)
         visual_sentences, visual_durations, visual_starts, visual_ends = expand_visual_beats(
             clean_sentences, durations, visual_groups, word_cues, diagnostic_log
         )
@@ -1816,6 +1925,7 @@ def render_review_video_ffmpeg(task_id, input_video_path, bgm_path, bgm_volume, 
 
         update_status_fn(50, "Dang xu ly hinh anh lach ban quyen (Pipeline 3 buoc)...")
         master_video_path = os.path.join(temp_dir, "master_video_raw.mp4")
+        _time_event_step_edits(options, clean_sentences, durations, word_cues)
         visual_sentences, visual_durations, visual_starts, visual_ends = expand_visual_beats(
             clean_sentences, durations, visual_groups, word_cues, diagnostic_log
         )

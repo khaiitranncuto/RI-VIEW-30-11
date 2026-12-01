@@ -119,6 +119,20 @@ def load_task_state(task_id):
         return None
 
 
+def delete_task_checkpoints(task_id):
+    """Remove one task's state and immutable checkpoint fields."""
+    from pathlib import Path
+
+    state = Path(task_state_path(task_id))
+    fields = state.with_name(state.stem + '.fields')
+    with _write_lock:
+        state.unlink(missing_ok=True)
+        if fields.is_dir() and fields.resolve().parent == state.parent.resolve():
+            for path in fields.glob('*.json'):
+                path.unlink(missing_ok=True)
+            fields.rmdir()
+
+
 def save_task_payload(task_id, payload):
     _atomic_write_json(task_payload_path(task_id), payload)
 

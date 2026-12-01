@@ -489,6 +489,10 @@ def _whole_film_prompt_fact(fact, subject_names):
 
 
 _OFFICIAL_NAME_RULE = (
+    'Viết toàn bộ lời kể bằng tiếng Việt có dấu cho khán giả Việt. '
+    'Tên riêng giữ theo cách gọi tiếng Việt đã được xác nhận, nếu có. '
+    'Nhãn mô tả vai trò, ngoại hình, quan hệ phải dịch sang tiếng Việt dù nguồn ghi như tên riêng. '
+    'Viết “mẹ của Nobita” cho “Nobita’s mom” hoặc “Nobitas Mom”. '
     'Mỗi nhân vật đã xác nhận tên chỉ dùng tên chính thức xuyên suốt lời kể. '
     'Ví dụ, luôn viết Doraemon khi gọi tên nhân vật này. '
     'Nếu nhân vật chưa được xác nhận tên, dùng cách gọi nhất quán dựa trên bằng chứng. '
@@ -497,6 +501,7 @@ _OFFICIAL_NAME_RULE = (
 
 def _evidenced_names(facts, characters, *, official_only=False):
     from identity_contract import names, name_in_text
+    from recap_pipeline import localize_character_labels
 
     confirmed = [fact for fact in facts if fact.get('status', 'confirmed') == 'confirmed']
     participant_ids = {fact.get('canonical_subject_id') for fact in confirmed}
@@ -505,6 +510,7 @@ def _evidenced_names(facts, characters, *, official_only=False):
     subject_names = _confirmed_subject_names(characters)
     source = ' '.join(f"{fact.get('text') or ''} {fact.get('spoken_text') or ''}"
                       for fact in confirmed)
+    source += ' ' + localize_character_labels(source)
     allowed = set()
     for person in characters or []:
         official_name = subject_names.get(person.get('id'))
@@ -578,6 +584,10 @@ def whole_film_prompt(events, context):
         'Bam writing_word_range neu co. Muc 6 giay la 25 tu, lech toi da 5 tu. '
         'So giay la du kien; khong chen tu dem, lap y hoac them du kien de du tu. '
         'Trong từng tình huống, kể đầy đủ các bước theo thứ tự rồi chia theo ID. '
+        'Giữ bước phát hiện, phản ứng và kết quả nếu thiếu một bước sẽ làm người xem '
+        'không hiểu bước kế tiếp. Mỗi bước nhìn thấy cần fact_id chỉ đúng hành động đó. '
+        'Đọc liền hai câu trước khi chốt: dùng từ nối hoặc vế mở đầu nếu cần làm rõ '
+        'câu sau là bước tiếp theo, phản ứng, trở ngại hay kết quả của câu trước. '
         'Kể mục tiêu, trở ngại, bước ngoặt và kết quả theo thứ tự phim. Mỗi câu phát triển một ý mới. '
         'Nếu có combined_fact_groups, câu gộp phải kể các diễn biến theo thứ tự và chọn ít nhất '
         'một fact_id từ mỗi nhóm để mỗi diễn biến có hình. '
@@ -724,12 +734,15 @@ def bind_whole_film_response(raw, events, characters, *, previous_lines=(),
         uid, line = row['unit_id'], row.get('text')
         if not isinstance(line, str) or not line.strip():
             continue
-        issues = vietnamese_narration_issues(localize_quoted_recap_names(line))
+        line = localize_quoted_recap_names(line)
+        row['text'] = line
+        issues = vietnamese_narration_issues(line)
         if not issues:
             continue
         facts = [fact for fact in facts_by_unit[uid]
                  if fact.get('status', 'confirmed') == 'confirmed' and fact.get('text')]
-        fallback = one_sentence(' '.join(_clean_narration_claims(fact['text'], facts) for fact in facts))
+        fallback = localize_quoted_recap_names(one_sentence(
+            ' '.join(_clean_narration_claims(fact['text'], facts) for fact in facts)))
         if on_language_issue:
             on_language_issue(uid, issues)
         if not vietnamese_narration_issues(fallback):
@@ -978,11 +991,6 @@ def whole_film_edit_evidence(events, outline, *, rewrite=False):
             'units': {unit['unit_id']: unit['fact_ids'] for unit in units},
             'facts': facts,
         })
-        if rewrite:
-            regions[-1].pop('previous_end_state', None)
-            regions[-1]['transition'] = {key: transition[key] for key in (
-                'relation', 'previous_location', 'current_location',
-                'previous_time_context', 'current_time_context') if key in transition}
     return (('Facts là điều quan sát đã xác nhận; bản lượt 1 giữ nội dung lời thoại đã kiểm tra.\n'
              if rewrite else 'Mỗi fact gồm [điều quan sát, lời thoại đúng mốc].\n')
             + json.dumps({'story': outline, 'regions': regions},
@@ -1001,6 +1009,12 @@ def whole_film_rewrite_prompt(original_prompt, scenes):
         'Được viết lại cách diễn đạt, kết nối ý trong từng phần, giữ đầy đủ diễn biến và thứ tự nguồn. '
         'Giữ fact_ids của phần đó. Khi nhiều người cùng làm một việc có thể dùng cả nhóm, '
         'nhóm của nhân vật đã được xác nhận, hoặc hai người bạn theo đúng thành phần nguồn. '
+        'Đọc từng cặp câu liền nhau trong cả bài, kể cả qua ranh giới tình huống. '
+        'Dùng câu trước, previous_end_state và transition để biết việc nào vừa xảy ra '
+        'và câu sau phát triển từ đó ra sao. Khi mối liên hệ có bằng chứng, thể hiện ngay '
+        'trong câu sau bằng vế nối hoặc từ nối phù hợp với trình tự, phản ứng, trở ngại hay kết quả. '
+        'Ví dụ, suy ra được quan hệ từ dữ kiện thì dùng “Thấy vậy” cho phản ứng, '
+        '“Nhưng” cho trở ngại, “Vì thế” cho hệ quả. Đa dạng cách nối và đọc lại cả đoạn như lời nói. '
         'Đọc transition ở từng ranh giới: tiếp diễn thì kể tiếp; đổi nơi thì định vị nơi mới; '
         'đổi thời điểm thì nói thời điểm đã xác nhận; quay lại tuyến cũ thì định vị nhóm. '
         'Chỉ dùng trong lúc đó/cùng lúc khi relation=parallel. Chỉ nói hôm sau khi time_context '
@@ -1078,6 +1092,7 @@ def read_whole_film_edits(raw):
 
 def bind_whole_film_edit(raw, original, events, characters, target_words=None, *, on_partial=None,
                          full_rewrite=False):
+    from evidence_writer import localize_quoted_recap_names
     from narrative_contract import words
     from narration_novelty import duplicate_sentences
     draft = {proof['unit_id']: proof for scene in original for proof in scene['sentence_proofs']}
@@ -1105,7 +1120,7 @@ def bind_whole_film_edit(raw, original, events, characters, target_words=None, *
             prefix = edit.get('bridge_prefix') or ''
             if not isinstance(prefix, str):
                 raise ValueError('WHOLE_FILM_BRIDGE_INVALID:' + uid)
-            prefixes[uid] = prefix
+            prefixes[uid] = localize_quoted_recap_names(prefix)
     staged = copy.deepcopy(events)
     candidate = bind_whole_film_response(json.dumps({'sentences': [
         {'unit_id': uid, 'text': replacements.get(uid, proof['text']),

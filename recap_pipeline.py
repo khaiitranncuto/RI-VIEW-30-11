@@ -85,6 +85,33 @@ def character_name_in_text(name, text):
     return name_in_text(name, text)
 
 
+_FAMILY_ROLES = {
+    "mom": "mẹ", "mum": "mẹ", "mother": "mẹ", "dad": "bố", "father": "bố",
+    "sister": "chị em gái", "brother": "anh em trai",
+    "grandma": "bà", "grandmother": "bà", "grandpa": "ông", "grandfather": "ông",
+}
+_ENGLISH_FAMILY_LABEL = re.compile(
+    r"(?<![\w'’])(?P<owner>[A-Za-z][A-Za-z-]*?)(?:['’]s|s)\s+"
+    r"(?P<role>" + "|".join(_FAMILY_ROLES) + r")(?!\w)", re.I,
+)
+_ENGLISH_ROLE_LABEL = re.compile(r"\bvillain\b", re.I)
+
+
+def localize_character_labels(text):
+    def capitalize_role(role, match):
+        if not text[:match.start()].strip() or re.search(r"[.!?]\s*$", text[:match.start()]):
+            return role.capitalize()
+        return role
+
+    def replace_family(match):
+        owner = match["owner"]
+        role = capitalize_role(_FAMILY_ROLES[match["role"].casefold()], match)
+        return f"{role} của {owner[0].upper() + owner[1:]}"
+
+    localized = _ENGLISH_FAMILY_LABEL.sub(replace_family, text)
+    return _ENGLISH_ROLE_LABEL.sub(lambda match: capitalize_role("kẻ phản diện", match), localized)
+
+
 def vietnamese_narration_issues(value):
     """Return only clear language violations, allowing foreign proper names."""
     text = re.sub(r"\s+", " ", str(value or "")).strip()
@@ -106,6 +133,10 @@ def vietnamese_narration_issues(value):
     ))
     if english_hits >= 3 and vietnamese_hits < 2:
         issues.append("english_prose")
+    if _ENGLISH_FAMILY_LABEL.search(text):
+        issues.append("english_family_label")
+    if _ENGLISH_ROLE_LABEL.search(text):
+        issues.append("english_role_label")
     if len(tokens) >= 8 and not has_vietnamese_letters and vietnamese_hits < 3:
         issues.append("vietnamese_diacritics_missing")
     promotional = (

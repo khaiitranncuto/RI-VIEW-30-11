@@ -248,6 +248,13 @@ def _check_estimated_footage(plan, duration):
                 raise ValueError(f'VISUAL_FOOTAGE_SHORTAGE: {event["event_id"]}; '
                                  f'{available:.2f}s hinh / {estimated:.2f}s loi doc du kien.')
         return
+    if plan.get('event_step_edit'):
+        from video_renderer import verified_recap_edits
+        durations = [clip['timeline_end'] - clip['timeline_start'] for clip in clips]
+        edits = verified_recap_edits(durations, clips, source_end=duration,
+                                    excluded_shots=plan.get('confirmed_non_story_shots') or ())
+        require_visual_coverage(edits, allow_end_hold=True)
+        return
     shots = [dict(shot, prefer_continuity=True) for clip in clips for shot in clip['shots']]
     edits = build_visual_edit_plan(
         [clip['timeline_end'] - clip['timeline_start'] for clip in clips],

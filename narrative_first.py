@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import re
 
 VERSION = "narrative_first_v1"
 LOCKED_VERSION = "narrative_locked_visuals_v2"
@@ -177,6 +178,14 @@ def visual_first_plan(plan):
                 for visual in selected:
                     start, end = visual['start_seconds'], visual['end_seconds']
                     points = sorted({point for point in anchors if start <= point < end})
+                    if plan.get('event_step_edit') and points and points[0] - start >= 6:
+                        visual_facts = set(visual['fact_ids']) & set(slot['fact_ids'])
+                        if any(re.search(r'\b(?:rồi|sau đó|and then|and notices?|and discovers?)\b',
+                                         str(facts[fid].get('text') or ''), re.I)
+                               for fid in visual_facts):
+                            # The same evidence describes an earlier action as
+                            # well as the anchored beat later in this window.
+                            points.insert(0, start + min(2.0, (points[0] - start) / 3))
                     spans = fit_selected_shots(start, end, points, duration / len(selected))
                     clip['shots'].append(dict(start=start, end=end, anchors=points,
                                               **regions[event['event_id']],
@@ -185,6 +194,15 @@ def visual_first_plan(plan):
                     # Expansion is allowed only through contiguous verified
                     # windows of this unit, even if the event region is wider.
                     clip['verified_windows'] = [[s['start'], s['end']] for s in clip['shots']]
+                if plan.get('event_step_edit'):
+                    # Keep each evidence window distinct even when they touch.
+                    # A window without a precise timestamp can still show the
+                    # step, but its midpoint is only an estimate.
+                    clip['event_step_edit'] = True
+                    clip['verified_windows'] = [[s['start'], s['end']] for s in clip['shots']]
+                    for shot in clip['shots']:
+                        if not shot['anchors']:
+                            shot['anchors'] = [(shot['start'] + shot['end']) / 2]
                 timeline.append(clip)
                 event_clips.append(copy.deepcopy(clip))
                 cursor += duration
@@ -195,7 +213,8 @@ def visual_first_plan(plan):
     result['visual_draft'] = dict(version=2, mode='visual_first',
         timing='estimated_until_tts', duration=round(cursor, 6), clips=timeline)
     if plan.get('footage_budget'):
-        result['visual_draft'].update(short_cuts=True, footage_budget=plan['footage_budget'])
+        result['visual_draft'].update(short_cuts=not plan.get('event_step_edit'),
+                                      footage_budget=plan['footage_budget'])
     return result
 
 

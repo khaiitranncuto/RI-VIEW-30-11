@@ -8,6 +8,61 @@ from analysis_resume import request_fingerprint, recovery_fields, remember_analy
 
 
 class AnalysisResumeTests(unittest.TestCase):
+    def test_interrupted_run_resumes_and_reset_invalidates_only_selected_video(self):
+        import app as application
+        import task_store
+
+        created = set()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('film.mp4', 'other.mp4'):
+                (root / name).write_bytes(b'offline-video')
+            (root / 'logs').mkdir()
+            with patch.object(application, 'WORKSPACE_DIR', directory), \
+                 patch.object(application, 'LOG_DIR', str(root / 'logs')), \
+                 patch.object(task_store, 'JOB_DIR', str(root / '.jobs')), \
+                 patch('app.validate_gemini_api_key', return_value=None), patch('app.threading.Thread'):
+                client = application.app.test_client()
+                body = {'video_name': 'film.mp4', 'api_key': 'offline-key',
+                        'groq_api_key': 'offline-groq', 'review_minutes': 20}
+
+                def start(**values):
+                    response = client.post('/api/analyze-video', json=dict(body, **values))
+                    self.assertEqual(response.status_code, 200)
+                    result = response.get_json()
+                    created.add(result['task_id'])
+                    return result
+
+                try:
+                    first = start()['task_id']
+                    application.update_task_fields(first, evidence_writing_batches={'complete': 'x' * 65536})
+                    self.assertEqual(start()['task_id'], first)
+                    application.TASKS.pop(first)
+                    resumed = start()
+                    self.assertTrue(resumed['resumed'])
+                    current = resumed['task_id']
+                    self.assertNotEqual(current, first)
+                    self.assertIn('complete', task_store.load_task_state(current)['evidence_writing_batches'])
+                    other = start(video_name='other.mp4')['task_id']
+
+                    response = client.post('/api/analysis/reset', json={'video_name': 'film.mp4'})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.get_json()['success'])
+                    self.assertFalse((root / '.jobs' / f'{first}.fields').exists())
+                    self.assertIsNone(task_store.load_task_state(first))
+                    self.assertIsNone(task_store.load_task_state(current))
+                    self.assertIsNotNone(task_store.load_task_state(other))
+                    application.update_task_fields(current, evidence_writing_batches={'late': 'discard'})
+                    self.assertIsNone(task_store.load_task_state(current))
+                    self.assertEqual(client.get(f'/api/task-status/{current}').get_json()['status'],
+                                     'cancelled')
+                    self.assertFalse(start()['resumed'])
+                finally:
+                    for task_id in created:
+                        task = application.TASKS.pop(task_id, {})
+                        application.PROJECTS.pop(task.get('project_id'), None)
+                        application._task_log_checkpoint_at.pop(task_id, None)
+
     def test_supplement_response_survives_failed_import_and_resume(self):
         cached = {'window': {'response': '{"events":[]}', 'status': 'processing_failed',
                              'namespace': 27}}

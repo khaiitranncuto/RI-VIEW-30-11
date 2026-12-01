@@ -12,6 +12,38 @@ from sentence_visual_contract import enforce_sentence_visual_contract
 
 
 class CoherentRecapTests(unittest.TestCase):
+    def test_whole_film_rewrite_receives_evidence_from_previous_boundary(self):
+        from coherent_recap import whole_film_edit_evidence
+
+        fixture = test_narration_units.NarrationUnitTests()
+        event = fixture.plan()['events_by_part'][0][0]
+        event['transition_contract'] = {
+            'relation': 'discovery_reaction',
+            'previous_end_state': {'activity_state': 'Nobita nghe tiếng động.',
+                                   'facts': [{'fact_id': 'F0', 'text': 'Có tiếng động sau cửa.'}]},
+        }
+        prompt = whole_film_edit_evidence([event], [], rewrite=True)
+        region, = json.loads(prompt.split('\n', 1)[1])['regions']
+        self.assertEqual(region['transition']['relation'], 'discovery_reaction')
+        self.assertEqual(region['previous_end_state']['facts'][0]['fact_id'], 'F0')
+
+    def test_whole_film_localizes_character_label_in_narration(self):
+        from coherent_recap import bind_whole_film_response
+        from recap_pipeline import vietnamese_narration_issues
+
+        fixture = test_narration_units.NarrationUnitTests()
+        event = fixture.plan()['events_by_part'][0][0]
+        fact = event['observed_facts'][0]
+        fact['text'] = "Nobita's Mom bước ra cửa."
+        response = fixture.response()
+        response['sentences'][0].update(text='Nobitas Mom bước ra cửa.', fact_ids=[fact['fact_id']])
+        people = [dict(id='P02', name='Nobita', name_status='confirmed'),
+                  dict(id='P09', name="Nobita's Mom", name_status='confirmed')]
+        scene, = bind_whole_film_response(json.dumps(response), [event], people)
+        self.assertEqual(scene['tts'], 'Mẹ của Nobita bước ra cửa.')
+        self.assertEqual(scene['sentence_proofs'][0]['fact_ids'], [fact['fact_id']])
+        self.assertIn('english_family_label', vietnamese_narration_issues("Nobita's Mom bước ra cửa."))
+
     def test_first_sentence_can_introduce_its_own_location(self):
         from coherent_recap import bind_whole_film_response, bind_whole_film_edit
         fixture = test_narration_units.NarrationUnitTests()

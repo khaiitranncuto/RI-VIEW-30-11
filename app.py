@@ -406,12 +406,27 @@ def create_task(project_id="", video_name="", persistent=False, task_kind="gener
 
 
 _task_log_checkpoint_at = {}
+analysis_checkpoint_lock = threading.RLock()
+
+
+class AnalysisReset(BaseException):
+    """Stop an analysis at its next local checkpoint after Reset."""
+
+
+def _checkpoint_task(task_id, snapshot, terminal):
+    with analysis_checkpoint_lock:
+        with task_lock:
+            if TASKS.get(task_id, {}).get('analysis_reset'):
+                return
+        (save_task_state if terminal else save_task_patch)(task_id, snapshot)
 
 
 def _persist_task_if_needed(task_id):
     with task_lock:
         now = time.monotonic()
         task = TASKS.get(task_id)
+        if not task or task.get('analysis_reset'):
+            return
         terminal = task and task.get('status') in ('success', 'failed')
         if not terminal and now - _task_log_checkpoint_at.get(task_id, -float('inf')) < 15:
             return
@@ -424,7 +439,7 @@ def _persist_task_if_needed(task_id):
         })) if task and task.get('persistent') else None
     if snapshot is not None:
         try:
-            (save_task_state if terminal else save_task_patch)(task_id, snapshot)
+            _checkpoint_task(task_id, snapshot, terminal)
         except OSError as exc:
             # A transient Windows file lock must never abort video/TTS work.
             # A later heartbeat or log entry will checkpoint the same RAM state.
@@ -435,6 +450,8 @@ def update_task_fields(task_id, **fields):
     """Update RAM state and atomically checkpoint persistent render state."""
     with task_lock:
         task = TASKS.setdefault(task_id, {"logs": [], "persistent": True})
+        if task.get('analysis_reset'):
+            return None
         task.update(fields)
         checkpoint_fields = fields
         # Progress and diagnostic counters are recoverable; durable artifacts,
@@ -459,7 +476,7 @@ def update_task_fields(task_id, **fields):
         snapshot = copy.deepcopy(task if terminal else checkpoint_fields) if task.get("persistent") else None
     if snapshot is not None:
         try:
-            (save_task_state if terminal else save_task_patch)(task_id, snapshot)
+            _checkpoint_task(task_id, snapshot, terminal)
         except OSError as exc:
             print(f"[TASK STATE WARNING] Chua luu duoc checkpoint {task_id[:8]}: {exc}", flush=True)
     return snapshot
@@ -490,6 +507,8 @@ def append_task_log(task_id, level, message, details=""):
         entry["details"] = str(details)
     with task_lock:
         task = TASKS.get(task_id)
+        if task and task.get('analysis_reset'):
+            return
         if task is not None:
             # Full diagnostics belong to the append-only file, not every snapshot.
             ui_entry = dict(entry)
@@ -1963,6 +1982,8 @@ def _analyze_video_bg_once(
 ):
     def update_prog(prog, msg):
         with task_lock:
+            if TASKS[task_id].get('analysis_reset'):
+                raise AnalysisReset()
             TASKS[task_id]["progress"] = prog
             TASKS[task_id]["message"] = msg
 
@@ -1986,6 +2007,9 @@ def _analyze_video_bg_once(
     gemini_usage_lock = threading.Lock()
 
     def record_gemini_usage(label, usage):
+        with task_lock:
+            if TASKS[task_id].get('analysis_reset'):
+                raise AnalysisReset()
         with gemini_usage_lock:
             record_gemini_usage_locked(label, usage)
 
@@ -2413,11 +2437,18 @@ def _analyze_video_bg_once(
             observation_version += 5000
         story_workflow_version = 29 if whole_film_writer else 16
         overview_fps = 1.0 if whole_film_writer else FULL_VIDEO_ANALYSIS_FPS
+        with task_lock:
+            checkpoint_scope = TASKS[task_id].get('analysis_cache_scope')
+            checkpoint_generation = TASKS[task_id].get('analysis_generation')
+        legacy_cache = os.path.join(WORKSPACE_DIR, '.cache')
         grounding_cache_path = observation_cache_path(
-            os.path.join(WORKSPACE_DIR, '.cache'), video_path,
+            checkpoint_scope or legacy_cache, video_path,
             budget['target_sentence_count'] if whole_film_writer else 0,
             observation_version, subtitle_text, fps=DETAIL_VIDEO_ANALYSIS_FPS)
         cached_grounding = load_observation_cache(grounding_cache_path)
+        if not cached_grounding and not checkpoint_generation and checkpoint_scope:
+            cached_grounding = load_observation_cache(os.path.join(
+                legacy_cache, 'grounded_observations', os.path.basename(grounding_cache_path)))
         with task_lock:
             current_grounding = copy.deepcopy(TASKS.get(task_id, {}))
         restored_raw = dict(cached_grounding.get('primary_grounding_responses') or {})
@@ -2425,6 +2456,8 @@ def _analyze_video_bg_once(
                              (current_grounding.get('chapter_evidence_checkpoint') or {}).get('evidence_contract_version'))
         if previous_contract == observation_version:
             restored_raw.update(current_grounding.get('primary_grounding_responses') or {})
+        restored_raw = {key: value for key, value in restored_raw.items()
+                        if not key.startswith('provisional:')}
         if previous_contract != observation_version:
             update_task_fields(task_id, chapter_evidence_checkpoint={}, detail_review_checkpoint={},
                                character_registry_checkpoint={}, part_writing_checkpoint={},
@@ -2438,7 +2471,7 @@ def _analyze_video_bg_once(
                               and current_grounding.get('full_video_outline_complete') else None)
         if not full_video_outline and cached_grounding.get('full_video_outline_complete'):
             full_video_outline = cached_grounding.get('full_video_outline')
-        if not full_video_outline and whole_film_writer:
+        if not full_video_outline and whole_film_writer and not checkpoint_generation:
             previous_cache = observation_cache_path(
                 os.path.join(WORKSPACE_DIR, '.cache'), video_path, budget['target_sentence_count'],
                 outline_observation_version, subtitle_text, fps=DETAIL_VIDEO_ANALYSIS_FPS)
@@ -2577,17 +2610,22 @@ def _analyze_video_bg_once(
                 )
 
         def persist_grounding_cache():
-            with task_lock:
-                state = TASKS.get(task_id, {})
-                saved = {key: copy.deepcopy(state.get(key)) for key in (
-                    'primary_grounding_responses', 'grounding_recovery_responses',
-                    'full_video_outline', 'full_video_outline_complete', 'supplemental_observation_cache')}
-            save_observation_cache(grounding_cache_path, saved)
+            with analysis_checkpoint_lock:
+                with task_lock:
+                    state = TASKS.get(task_id, {})
+                    if state.get('analysis_reset'):
+                        raise AnalysisReset()
+                    saved = {key: copy.deepcopy(state.get(key)) for key in (
+                        'primary_grounding_responses', 'full_video_outline',
+                        'full_video_outline_complete', 'supplemental_observation_cache')}
+                save_observation_cache(grounding_cache_path, saved)
 
         supplemental_cache = dict(cached_grounding.get('supplemental_observation_cache') or {})
         if previous_contract == observation_version:
             supplemental_cache.update(current_grounding.get('supplemental_observation_cache') or {})
-        update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
+        supplemental_cache = {key: row for key, row in supplemental_cache.items()
+                              if row.get('status') in ('imported', 'no_new_evidence')}
+        update_task_fields(task_id, supplemental_observation_cache=copy.deepcopy(supplemental_cache))
         persist_grounding_cache()
         # Discard editorial labels from both new and previously cached outlines.
         for beat in (full_video_outline or {}).get('story_beats', []):
@@ -2933,20 +2971,11 @@ def _analyze_video_bg_once(
                 else:
                     append_task_log(task_id, 'INFO', f'Doan {chunk_number}: doc lai phan hoi goc da luu; khong upload/goi Gemini lai.')
                 evidence_responses.append(evidence_text)
-                with task_lock:
-                    raw_observations = copy.deepcopy(TASKS.get(task_id, {}).get('primary_grounding_responses') or {})
-                raw_observations[raw_key] = evidence_text
-                update_task_fields(task_id, primary_grounding_responses=raw_observations)
-                persist_grounding_cache()  # Save the complete document before parsing.
+                accepted_response = evidence_text
+
                 def save_observation_attempt(text, attempt):
-                    with task_lock:
-                        history = copy.deepcopy(TASKS.get(task_id, {}).get('grounding_recovery_responses') or {})
-                        latest = copy.deepcopy(TASKS.get(task_id, {}).get('primary_grounding_responses') or {})
-                    history.setdefault(raw_key, []).append({'attempt': attempt, 'text': text})
-                    latest[raw_key] = text
-                    update_task_fields(task_id, grounding_recovery_responses=history,
-                                       primary_grounding_responses=latest)
-                    persist_grounding_cache()
+                    nonlocal accepted_response
+                    accepted_response = text
 
                 def regenerate_observations(correction):
                     append_task_log(task_id, 'WARNING',
@@ -3040,8 +3069,9 @@ def _analyze_video_bg_once(
                 with task_lock:
                     saved_observations = copy.deepcopy(
                         TASKS.get(task_id, {}).get('primary_grounding_responses') or {})
-                if provisional_key in saved_observations:
-                    del saved_observations[provisional_key]
+                if provisional_key in saved_observations or saved_observations.get(raw_key) != accepted_response:
+                    saved_observations.pop(provisional_key, None)
+                    saved_observations[raw_key] = accepted_response
                     update_task_fields(task_id, primary_grounding_responses=saved_observations)
                     persist_grounding_cache()
             previous_completed = completed_chunks
@@ -3187,8 +3217,6 @@ def _analyze_video_bg_once(
                            if row.get('status') == 'no_new_evidence'
                            and 'start_seconds' in row and 'end_seconds' in row)
             pending_reviews = valid_saved + merge_review_jobs(candidates, covered)
-            update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
-            persist_grounding_cache()
             # Carry the action-review intent to merged or shortened intervals.
             footage_ranges = {(i, a, b) for i, a, b, _ in pending_reviews
                               if any(a < right and b > left for _, left, right in footage_ranges)}
@@ -3320,8 +3348,6 @@ def _analyze_video_bg_once(
                             'response': response, 'status': 'received', 'namespace': namespace,
                             'start_seconds': start, 'end_seconds': end, 'chunk_index': index,
                             'compact': compact, 'check_footage': check_footage}
-                        update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
-                        persist_grounding_cache()
                     else:
                         append_task_log(task_id, 'INFO', f'Doc phan hoi bo sung da luu: {start:.1f}-{end:.1f}s.')
                 except Exception as exc:
@@ -3332,8 +3358,6 @@ def _analyze_video_bg_once(
                     supplemental_cache[cache_key] = dict(
                         status='request_failed', error=str(exc), namespace=namespace,
                         start_seconds=start, end_seconds=end, chunk_index=index, check_footage=check_footage)
-                    update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
-                    persist_grounding_cache()
                     append_task_log(task_id, 'WARNING', f'Chua xac minh du lieu bo sung doan {index + 1}.', str(exc))
                     continue
                 try:
@@ -3344,8 +3368,6 @@ def _analyze_video_bg_once(
                     failed.update(error=str(exc))
                     failed['status'] = 'schema_skipped'
                     detail = 'Da het luot sua JSON; khoang nay chua xac minh.'
-                    update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
-                    persist_grounding_cache()
                     append_task_log(task_id, 'WARNING',
                         f'Doan bo sung {index + 1} co JSON loi. {detail}', str(exc))
                     continue
@@ -3369,7 +3391,9 @@ def _analyze_video_bg_once(
                             excluded_shots=supplement.get('confirmed_non_story_shots') or [],
                             rejections=bound.get('_grounding_rejections') or [])
                         cached_review.pop('error', None)
-                        update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
+                        update_task_fields(task_id, supplemental_observation_cache=copy.deepcopy({
+                            key: row for key, row in supplemental_cache.items()
+                            if row.get('status') in ('imported', 'no_new_evidence')}))
                         persist_grounding_cache()
                         append_task_log(task_id, 'INFO',
                             f'Doan bo sung {index + 1} khong co du kien moi hop le; '
@@ -3385,13 +3409,13 @@ def _analyze_video_bg_once(
                             json.dumps(rejected, ensure_ascii=False))
                 except Exception as exc:
                     supplemental_cache[cache_key].update(status='processing_failed', error=str(exc))
-                    update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
-                    persist_grounding_cache()
                     raise
                 supplemental_cache[cache_key].update(status='imported', decisions=decisions,
                                                      rejected_proof_conflicts=rejected)
                 supplemental_cache[cache_key].pop('error', None)
-                update_task_fields(task_id, supplemental_observation_cache=supplemental_cache)
+                update_task_fields(task_id, supplemental_observation_cache=copy.deepcopy({
+                    key: row for key, row in supplemental_cache.items()
+                    if row.get('status') in ('imported', 'no_new_evidence')}))
                 persist_grounding_cache()
                 capacity = observed_count()
                 append_task_log(task_id, 'COVERAGE', f'Ke hoach viet ho tro {capacity}/{detail_target} cau.',
@@ -3965,7 +3989,7 @@ def _analyze_video_bg_once(
             json.dumps(transition_counts, ensure_ascii=False))
         from sentence_visual_contract import preflight_visual_plan
         visual_preflight = preflight_visual_plan(story_plan, video_duration_sec,
-                                                 check_estimated_coverage=True)
+                                                 check_estimated_coverage=not whole_film_writer)
         update_task_fields(task_id, visual_plan_preflight=visual_preflight,
                            visual_draft_checkpoint=story_plan.get('visual_draft') or {},
                            event_cluster_writer_version=2)
@@ -4081,7 +4105,7 @@ def _analyze_video_bg_once(
             saved_part_checkpoint = copy.deepcopy(
                 TASKS.get(task_id, {}).get("part_writing_checkpoint") or {}
             )
-        recap_visual_alignment_version = {'whole_film': 22, 'flat': 11, 'legacy': 10}[recap_format]
+        recap_visual_alignment_version = {'whole_film': 23, 'flat': 11, 'legacy': 10}[recap_format]
         part_responses = resumable_part_responses(
             saved_part_checkpoint,
             boundaries,
@@ -4641,6 +4665,9 @@ def _analyze_video_bg_once(
                 })
                 def generate_whole_film(request_prompt, label, *, rewrite=False):
                     nonlocal pass1_calls
+                    with task_lock:
+                        if TASKS[task_id].get('analysis_reset'):
+                            raise AnalysisReset()
                     pass1_calls += 1
                     return generate_gemini_text_with_recovery(
                         client, selected_model, [request_prompt],
@@ -4671,10 +4698,9 @@ def _analyze_video_bg_once(
 
                     key = writing_key(batch_prompt)
                     raw = saved_groups.get(key)
-                    if not isinstance(raw, str):
+                    cached = isinstance(raw, str)
+                    if not cached:
                         raw = generate_whole_film(batch_prompt, label)
-                    saved_groups[key] = raw
-                    update_task_fields(task_id, evidence_writing_batches=saved_groups)
                     expected_ids = [unit['unit_id'] for event in batch for unit in event['sentence_slots']]
                     language_checkpoint = {}
 
@@ -4704,7 +4730,7 @@ def _analyze_video_bg_once(
                         try:
                             group = bind_whole_film_response(
                                 raw, batch, characters, previous_lines=previous_lines,
-                                check_pacing=repair_attempt == 0,
+                                check_pacing=not cached and repair_attempt == 0,
                                 repair_language=repair_language,
                                 on_language_issue=lambda uid, issues: append_task_log(
                                     task_id, 'WARNING', f'{label}: lỗi ngôn ngữ ở {uid}.',
@@ -4750,8 +4776,6 @@ def _analyze_video_bg_once(
                                     repaired = None
                                 if repaired is not None:
                                     raw = repaired
-                                    saved_groups[key] = raw
-                                    update_task_fields(task_id, evidence_writing_batches=saved_groups)
                                     continue
                                 # Retry the rejected units without regenerating valid rows.
                                 continue
@@ -4760,7 +4784,7 @@ def _analyze_video_bg_once(
                     if saved_groups.get(key) != raw or language_checkpoint:
                         saved_groups[key] = raw
                         saved_groups.update(language_checkpoint)
-                        update_task_fields(task_id, evidence_writing_batches=saved_groups)
+                        update_task_fields(task_id, evidence_writing_batches=dict(saved_groups))
                     return group
 
                 rows = []
@@ -4790,7 +4814,6 @@ def _analyze_video_bg_once(
                             if len(batch) < 2 or not is_gemini_capacity_503_error(exc):
                                 raise
                             saved_groups[split_key] = True
-                            update_task_fields(task_id, evidence_writing_batches=saved_groups)
                             append_task_log(task_id, 'WARNING',
                                             f'{label}: hết lượt thử lại 503, chia cụm tại ranh giới tình huống.')
                     if saved_groups.get(split_key) is True:
@@ -4820,10 +4843,16 @@ def _analyze_video_bg_once(
                 for rewrite_attempt in range(2):
                     edit_raw = saved_groups.get(edit_key) if rewrite_attempt == 0 else None
                     if not isinstance(edit_raw, str):
-                        edit_raw = generate_whole_film(
-                            edit_prompt, 'Luot viet 2: viet lai toan bo recap lien mach', rewrite=True)
-                    saved_groups[edit_key] = edit_raw
-                    update_task_fields(task_id, evidence_writing_batches=saved_groups)
+                        try:
+                            edit_raw = generate_whole_film(
+                                edit_prompt, 'Luot viet 2: viet lai toan bo recap lien mach', rewrite=True)
+                        except Exception as exc:
+                            if is_gemini_capacity_503_error(exc) or is_gemini_transport_timeout(exc):
+                                raise
+                            append_task_log(task_id, 'WARNING',
+                                            'Lượt nối mạch gặp lỗi, tiếp tục với bản nháp đã kiểm tra.',
+                                            str(exc))
+                            break
                     try:
                         revised = bind_whole_film_edit(
                             edit_raw, rows, required_events, characters, full_rewrite=True)
@@ -4832,27 +4861,27 @@ def _analyze_video_bg_once(
                         invalid_bridge = error.startswith('WHOLE_FILM_BRIDGE_INVALID:')
                         append_task_log(task_id, 'WARNING', 'Lượt viết 2 chưa đạt kiểm tra.', error)
                         if rewrite_attempt == 1:
-                            if error == 'WHOLE_FILM_REWRITE_INCOMPLETE' or invalid_bridge:
-                                append_task_log(
-                                    task_id, 'WARNING',
-                                    'Tiếp tục với bản nháp đã kiểm tra sau khi lượt viết lại bị từ chối.',
-                                    error)
-                                break
-                            raise
+                            append_task_log(
+                                task_id, 'WARNING',
+                                'Tiếp tục với bản nháp đã kiểm tra sau khi lượt viết lại bị từ chối.',
+                                error)
+                            break
                         edit_prompt += '\nSửa lỗi kiểm tra sau và trả đủ toàn bài: ' + error
                         if invalid_bridge:
                             unit_id = error.split(':', 1)[1]
                             edit_prompt += (f'\nỞ câu {unit_id}, bỏ vế nối khỏi text và đặt '
                                             'bridge_prefix="". Giữ nội dung được bằng chứng xác nhận.')
                     else:
+                        saved_groups[edit_key] = edit_raw
+                        update_task_fields(task_id, evidence_writing_batches=dict(saved_groups))
                         rows = revised
                         break
                 from narrative_first import visual_first_plan
-                visual_plan = visual_first_plan(dict(story_plan, events_by_part=[required_events]))
+                visual_plan = visual_first_plan(dict(story_plan, events_by_part=[required_events],
+                                                    event_step_edit=True))
                 preflight_visual_plan(visual_plan, video_duration_sec, check_estimated_coverage=True)
                 draft = visual_plan['visual_draft']
                 draft['mode'] = 'whole_film'
-                draft['short_cuts'] = True
                 update_task_fields(task_id, visual_draft_checkpoint=draft)
                 response = coerce_single_part_response(
                     json.dumps({'scenes': rows}, ensure_ascii=False), part_number,
@@ -6258,6 +6287,9 @@ def _analyze_video_bg_once(
         _persist_task_if_needed(task_id)
         return
 
+    except AnalysisReset:
+        cleanup_analysis_artifacts()
+        raise
     except Exception as e:
         daily_quota = is_daily_project_gemini_quota_error(e)
         resumable_error = daily_quota or is_transient_gemini_error(e) or str(e).startswith(
@@ -6355,6 +6387,8 @@ def analyze_video_bg(
                 task_id, api_key_states=copy.deepcopy(api_key_states)
             )
             return
+        except AnalysisReset:
+            return
         except Exception as error:
             raw_error = gemini_error_chain_text(error)
             append_task_log(
@@ -6427,6 +6461,7 @@ def _rewrite_render_recap_units(key, model, units):
     from google.genai import types as genai_types
     from coherent_recap import WHOLE_FILM_SCHEMA
     from evidence_writer import has_direct_dialogue, require_vietnamese_narration
+    from recap_pipeline import localize_character_labels
     from narrative_contract import sentence_texts, words
     from recap_visual_media import parse_writing_response
 
@@ -6444,6 +6479,8 @@ def _rewrite_render_recap_units(key, model, units):
                   'Khong lap lai cau cu. Neu van dai, tu rut gon lai truoc khi tra. '
                   'Nham target_seconds dua tren actual_seconds vua do. '
                   'Bo tu dem va chi tiet phu truoc. Giu chu the, hanh dong, ket qua va y noi mach. '
+                  'Giữ từ nối cần thiết để câu sau tiếp được ý câu trước. '
+                  'Viết bằng tiếng Việt có dấu, kể cả cách gọi vai trò và quan hệ gia đình. '
                   'before va after chi la ngu canh. Chi dung facts; khong them du kien.\n'
                   + json.dumps(batch, ensure_ascii=False, separators=(',', ':')))
         raw = generate_gemini_text_with_recovery(client, model, [prompt], config,
@@ -6455,7 +6492,7 @@ def _rewrite_render_recap_units(key, model, units):
                 or {row['unit_id'] for row in rows} != expected.keys()):
             continue
         for row in rows:
-            uid, line = row['unit_id'], row['text'].strip()
+            uid, line = row['unit_id'], localize_character_labels(row['text'].strip())
             if len(sentence_texts(line)) != 1 or has_direct_dialogue(line) or words(line) > expected[uid]:
                 continue
             try:
@@ -6821,9 +6858,58 @@ def upload_file():
         
     return jsonify({"success": False, "message": "Loi khong xac dinh khi luu file."})
 
+@app.post('/api/analysis/reset')
+def reset_analysis_checkpoint():
+    from pathlib import Path
+    from analysis_resume import reset_video_generation, video_checkpoint_directory, indexed_task
+    from task_store import JOB_DIR, delete_task_checkpoints
+
+    video = str((request.get_json(silent=True) or {}).get('video_name') or '')
+    if (not video or video != os.path.basename(video.replace('\\', '/'))
+            or Path(video).suffix.lower() not in ALLOWED_VIDEO_EXT
+            or not (Path(WORKSPACE_DIR) / video).is_file()):
+        return jsonify(success=False, message='Hãy chọn video gốc cần đặt lại.'), 400
+    directory = Path(WORKSPACE_DIR) / '.cache' / 'analysis_resume'
+    scope = video_checkpoint_directory(directory, video)
+    matches = lambda task: (task.get('task_kind') == 'analysis'
+                            and os.path.normcase(task.get('video_name') or '') == os.path.normcase(video))
+    try:
+        with analysis_checkpoint_lock:
+            reset_video_generation(scope)
+            with task_lock:
+                task_ids = {tid for tid, task in TASKS.items() if matches(task)}
+                for tid in task_ids:
+                    task = TASKS[tid]
+                    TASKS[tid] = dict(task_kind='analysis', video_name=video,
+                                      project_id=task.get('project_id'), status='cancelled',
+                                      message='Đã xóa checkpoint.', analysis_reset=True,
+                                      persistent=False, logs=[])
+            for path in Path(JOB_DIR).glob('*.json'):
+                if not re.fullmatch(r'[0-9a-f-]+', path.stem):
+                    continue
+                try:
+                    record = json.loads(path.read_text(encoding='utf-8'))
+                except (ValueError, FileNotFoundError):
+                    continue
+                if isinstance(record, dict) and matches(record):
+                    task_ids.add(path.stem)
+            for path in directory.glob('*.json'):
+                if indexed_task(directory, path.stem) in task_ids:
+                    path.unlink(missing_ok=True)
+            for tid in task_ids:
+                delete_task_checkpoints(tid)
+            for path in (scope / 'grounded_observations').glob('*.json'):
+                path.unlink(missing_ok=True)
+    except OSError as exc:
+        return jsonify(success=False, message=f'Chưa xóa hết checkpoint: {exc}'), 500
+    return jsonify(success=True)
+
+
 @app.route("/api/analyze-video", methods=["POST"])
 def analyze_video():
     data = request.json or {}
+    from analysis_resume import (request_fingerprint, load_recovery, remember_analysis, indexed_task,
+                                 video_checkpoint_directory, video_checkpoint_generation)
     raw_api_keys = data.get("api_keys", [])
     if not isinstance(raw_api_keys, list):
         raw_api_keys = []
@@ -6856,6 +6942,9 @@ def analyze_video():
     video_filename = os.path.basename(
         str(data.get("video_name", "")).replace("\\", "/")
     )
+    recovery_directory = os.path.join(WORKSPACE_DIR, '.cache', 'analysis_resume')
+    requested_scope = video_checkpoint_directory(recovery_directory, video_filename)
+    requested_generation = video_checkpoint_generation(requested_scope)
     style = data.get("style", "dramatic")
     custom_prompt = data.get("custom_prompt", "").strip()
     enable_multi_voice = data.get("enable_multi_voice", False)
@@ -6909,21 +6998,34 @@ def analyze_video():
             "message": f"Khong the doi ten video sang ASCII: {exc}",
         }), 500
         
-    from analysis_resume import request_fingerprint, load_recovery, remember_analysis
-    recovery_directory = os.path.join(WORKSPACE_DIR, '.cache', 'analysis_resume')
+    scope = video_checkpoint_directory(recovery_directory, video_filename)
     try:
-        fingerprint = request_fingerprint(os.path.join(WORKSPACE_DIR, video_filename), {
-            'model': model_name, 'thinking_effort': thinking_effort, 'style': style,
-            'custom_prompt': custom_prompt, 'review_minutes': review_minutes,
-            'voice_rate': planned_voice_rate, 'subtitle_text': subtitle_text,
-            'evidence_contract_version': EVIDENCE_CONTRACT_VERSION, 'enable_multi_voice': enable_multi_voice})
+        with analysis_checkpoint_lock:
+            generation = video_checkpoint_generation(scope)
+            if generation != requested_generation:
+                return jsonify(success=False,
+                               message='Checkpoint vừa được Reset. Hãy bắt đầu lại.'), 409
+            fingerprint = request_fingerprint(os.path.join(WORKSPACE_DIR, video_filename), {
+                'model': model_name, 'thinking_effort': thinking_effort, 'style': style,
+                'custom_prompt': custom_prompt, 'review_minutes': review_minutes,
+                'voice_rate': planned_voice_rate, 'subtitle_text': subtitle_text,
+                'evidence_contract_version': EVIDENCE_CONTRACT_VERSION, 'enable_multi_voice': enable_multi_voice,
+                **({'generation': generation} if generation else {})})
+            indexed_id = indexed_task(recovery_directory, fingerprint)
+            with task_lock:
+                active = TASKS.get(indexed_id) or {}
+                if active.get('status') == 'running' and not active.get('analysis_reset'):
+                    return jsonify(success=True, task_id=indexed_id, project_id=active['project_id'],
+                                   resumed=True)
+            previous_task_id, recovered = load_recovery(
+                recovery_directory, fingerprint, load_task_state, interrupted=True)
+            task_id = create_task(project_id, video_filename, persistent=True, task_kind="analysis")
+            update_task_fields(task_id, **recovered, analysis_request_fingerprint=fingerprint,
+                               analysis_generation=generation, analysis_cache_scope=str(scope),
+                               resumed_from_task_id=previous_task_id, resume_available=True)
+            remember_analysis(recovery_directory, fingerprint, task_id)
     except OSError:
         return jsonify(success=False, message='Khong tim thay video goc de phan tich.'), 400
-    previous_task_id, recovered = load_recovery(recovery_directory, fingerprint, load_task_state)
-    task_id = create_task(project_id, video_filename, persistent=True, task_kind="analysis")
-    update_task_fields(task_id, **recovered, analysis_request_fingerprint=fingerprint,
-                      resumed_from_task_id=previous_task_id, resume_available=True)
-    remember_analysis(recovery_directory, fingerprint, task_id)
     if recovered:
         append_task_log(task_id, 'INFO',
             'Tiep tuc tu checkpoint cung video va cau hinh; giu bang chung, ke hoach va nhom cau da dat.',
@@ -7372,7 +7474,8 @@ def _create_render_video_request():
                 options['visual_draft_shots'] = [dict(shot, **regions.get(clip['event_id'], {}))
                                                 for clip in draft['clips'] for shot in clip['shots']]
                 if draft.get('mode') == 'whole_film':
-                    if draft.get('clips') and all('planned_cuts' in clip for clip in draft['clips']):
+                    if draft.get('clips') and all('planned_cuts' in clip or clip.get('event_step_edit')
+                                                  for clip in draft['clips']):
                         options['locked_recap_clips'] = draft['clips']
                         options['recap_source_duration'] = source_duration
                         options['recap_tts_repair_version'] = 1
@@ -7491,6 +7594,8 @@ def task_status(task_id):
     # must continue to be read from disk and monitored by PID/heartbeat.
     with task_lock:
         task = TASKS.get(task_id)
+        if task and task.get('analysis_reset'):
+            return jsonify(status='cancelled', message='Đã xóa checkpoint.')
         internal = {'pending_narration_audit_payload', 'narration_draft_payload',
                     'matched_narration_payload', 'story_parts', 'primary_grounding_responses',
                     'grounding_recovery_responses', 'supplemental_observation_cache', 'source_writing_batches',
@@ -7515,7 +7620,6 @@ def task_status(task_id):
                 persisted.update(status='failed', message=(
                     'Phan tich bi gian doan khi backend dung. '
                     'Checkpoint da luu; bam Thu lai de tiep tuc.'))
-                save_task_state(task_id, persisted)
         heartbeat_at = float(persisted.get("heartbeat_at") or persisted.get("created_at") or 0)
         if (
             persisted.get("task_kind") == "render"

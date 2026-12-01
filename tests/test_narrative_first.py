@@ -9,6 +9,35 @@ from evidence_writer import bind_planned_scenes
 from narration_units import unit_response
 
 
+class EventStepEditTests(unittest.TestCase):
+    def test_edit_keeps_all_evidence_windows_without_fixed_cuts(self):
+        from video_renderer import verified_recap_edits
+
+        clip = dict(unit_id='U1', event_step_edit=True, source_start=90,
+                    shots=[dict(start=90, end=108, anchors=[92, 104]),
+                           dict(start=108, end=138, anchors=[115]),
+                           dict(start=144, end=174, anchors=[163])])
+        edit, = verified_recap_edits([8], [clip], source_end=180)
+        self.assertEqual(len(edit['shot_spans']), 4)
+        self.assertAlmostEqual(edit['source_duration'], 8)
+        for point, (start, length) in zip((92, 104, 115, 163), edit['shot_spans']):
+            self.assertLessEqual(start, point)
+            self.assertLess(point, start + length)
+
+    def test_missing_unit_holds_a_frame_without_disturbing_next_unit(self):
+        from video_renderer import require_visual_coverage, verified_recap_edits
+
+        clips = [dict(unit_id=uid, event_step_edit=True, source_start=start,
+                      shots=[dict(start=start, end=start + 5, anchors=[start + 2])])
+                 for uid, start in (('U1', 0), ('U2', 10), ('U3', 20))]
+        edits = verified_recap_edits([5, 4, 5], clips, source_end=25,
+                                    excluded_shots=[dict(start_seconds=10, end_seconds=15)])
+        require_visual_coverage(edits, allow_end_hold=True)
+        self.assertEqual(edits[0]['shot_spans'], [(0, 5)])
+        self.assertGreater(edits[1]['hold_duration'], 3.9)
+        self.assertEqual(edits[2]['shot_spans'], [(20, 5)])
+
+
 class NarrativeFirstTests(unittest.TestCase):
     def test_short_voice_keeps_late_action_anchor_and_rebuilds_timeline(self):
         from video_renderer import verified_recap_edits
